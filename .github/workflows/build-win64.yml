@@ -314,7 +314,7 @@ jobs:
         shell: cmd
 
     steps:
-      - name: Free disk space & expand pagefile
+      - name: Free disk space
         shell: pwsh
         run: |
           $paths = @(
@@ -329,21 +329,6 @@ jobs:
               Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $p
             }
           }
-          try {
-            $cs = Get-CimInstance Win32_ComputerSystem
-            if ($cs.AutomaticManagedPagefile) {
-              Set-CimInstance -InputObject $cs -Property @{ AutomaticManagedPagefile = $false }
-            }
-            $existing = Get-CimInstance Win32_PageFileSetting -Filter "Name='D:\\pagefile.sys'" -ErrorAction SilentlyContinue
-            if (-not $existing) {
-              New-CimInstance -ClassName Win32_PageFileSetting -Property @{ Name = 'D:\pagefile.sys'; InitialSize = 16384; MaximumSize = 24576 } | Out-Null
-            } else {
-              Set-CimInstance -InputObject $existing -Property @{ InitialSize = 16384; MaximumSize = 24576 }
-            }
-          } catch {
-            Write-Warning "Pagefile adjustment skipped: $_"
-          }
-          Get-CimInstance Win32_OperatingSystem | Select-Object FreePhysicalMemory, FreeVirtualMemory, TotalVirtualMemorySize
           Get-PSDrive C, D
 
       - name: Prepare directories
@@ -435,25 +420,26 @@ jobs:
         shell: pwsh
         run: |
           $repoDir = Join-Path $env:TBUILD $env:REPO_NAME
-          # Cap MSVC /MP to /MP2 so peak memory stays well below 16 GB RAM on free runners
+          # Remove hardcoded /MP so we can control parallelism cleanly via _CL_ without invalidating MSBuild .tlog on retry
           $optWin = Join-Path $repoDir 'cmake\options_win.cmake'
-          (Get-Content $optWin -Raw) -replace '(?m)^(\s*)/MP\b', '$1/MP2' | Set-Content $optWin -NoNewline
+          (Get-Content $optWin -Raw) -replace '(?m)^\s*/MP\b.*$', '' | Set-Content $optWin -NoNewline
 
           $tgDir = Join-Path $repoDir 'Telegram'
           Push-Location $tgDir
           & cmd /c "call configure.bat x64 -D TDESKTOP_API_ID=2040 -D TDESKTOP_API_HASH=b18441a1ff607e10a989891a5462e627 -D CMAKE_CONFIGURATION_TYPES=Release -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT= -D DESKTOP_APP_ENABLE_LTO=OFF -D DESKTOP_APP_SPECIAL_TARGET=win64 -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON"
           if ($LASTEXITCODE -ne 0) { throw "configure.bat failed with exit code $LASTEXITCODE" }
 
+          # Pass 1: 3 parallel cl.exe workers (~90 min, lower peak RAM than 4)
+          $env:_CL_ = '/MP3'
           & cmake --build ..\out --config Release --target Telegram -- /m:1 /p:PreferredToolArchitecture=x64
           if ($LASTEXITCODE -ne 0) {
-            Write-Warning "First build pass failed (exit $LASTEXITCODE); retrying remaining .obj files single-threaded (/MP1)..."
-            $vcxproj = Join-Path $repoDir 'out\Telegram\Telegram.vcxproj'
-            if (Test-Path $vcxproj) {
-              (Get-Content $vcxproj -Raw) -replace '/MP2\b', '/MP1' -replace '/MP\b', '/MP1' | Set-Content $vcxproj -NoNewline
-            }
-            & cmake --build ..\out --config Release --target Telegram -- /m:1 /p:PreferredToolArchitecture=x64 /p:CL_MPCount=1
-            if ($LASTEXITCODE -ne 0) { throw "cmake --build retry failed with exit code $LASTEXITCODE" }
+            Write-Warning "Pass 1 exited with $LASTEXITCODE; retrying only remaining unbuilt .obj files single-threaded (_CL_=/MP1)..."
+            # Keep .vcxproj untouched so MSBuild skips all already-compiled .obj files
+            $env:_CL_ = '/MP1'
+            & cmake --build ..\out --config Release --target Telegram -- /m:1 /p:PreferredToolArchitecture=x64
+            if ($LASTEXITCODE -ne 0) { throw "cmake --build Pass 2 failed with exit code $LASTEXITCODE" }
           }
+          Remove-Item Env:_CL_ -ErrorAction SilentlyContinue
           Pop-Location
 
       - name: Bundle d3dcompiler_47.dll & build Inno Setup installer
