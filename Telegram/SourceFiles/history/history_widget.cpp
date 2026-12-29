@@ -5687,17 +5687,25 @@ void HistoryWidget::saveEditMessage(Api::SendOptions options) {
 		const auto hist = _history;
 		const auto spoilered = _mediaEditManager.spoilered();
 		const auto videoCover = _mediaEditManager.videoCover();
+		const auto sendingTags = TextWithTags{
+			sending.text,
+			TextUtilities::ConvertEntitiesToTextTags(sending.entities),
+		};
 		Ayu::AiTranslate::Manager::Instance().translateOutgoingMessage(
 			hist,
-			sending,
+			sendingTags,
 			replyToItemId,
 			controller(),
 			[=](TextWithTags translated) {
 				if (const auto self = weakSelf.get()) {
 					if (self->_history == hist && self->_editMsgId == editMsgId) {
+						const auto translatedEntities = TextWithEntities{
+							translated.text,
+							TextUtilities::ConvertTextTagsToEntities(translated.tags),
+						};
 						self->_saveEditMsgRequestId = Api::EditTextMessage(
 							item,
-							translated,
+							translatedEntities,
 							webPageDraft,
 							options,
 							done,

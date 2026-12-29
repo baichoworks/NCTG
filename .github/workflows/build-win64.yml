@@ -307,7 +307,7 @@ jobs:
     name: Build NCTG x64 & Installer
     runs-on: windows-2025
     needs: [deps-libs, deps-qt]
-    timeout-minutes: 240
+    timeout-minutes: 330
 
     defaults:
       run:
@@ -441,11 +441,12 @@ jobs:
             -D TDESKTOP_API_HASH=b18441a1ff607e10a989891a5462e627 ^
             -D CMAKE_CONFIGURATION_TYPES=Release ^
             -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT="" ^
+            -D DESKTOP_APP_ENABLE_LTO=OFF ^
             -D DESKTOP_APP_SPECIAL_TARGET=win64 ^
             -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON ^
             -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON
 
-          cmake --build ..\out --config Release --target Telegram --parallel
+          cmake --build ..\out --config Release --target Telegram -- /m:1 /p:CL_MPCount=2
 
       - name: Bundle d3dcompiler_47.dll & build Inno Setup installer
         shell: pwsh
