@@ -1,0 +1,504 @@
+name: Build NCTG Windows x64
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: nctg-win64-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PREPARE_PATH: "Telegram/build/prepare/prepare.py"
+  APP_VERSION: "7.2.9"
+
+jobs:
+  deps-libs:
+    name: Prepare ThirdParty & Libraries (x64 Release)
+    runs-on: windows-2025
+    timeout-minutes: 330
+
+    defaults:
+      run:
+        shell: cmd
+
+    steps:
+      - name: Free disk space
+        shell: pwsh
+        run: |
+          $paths = @(
+            'C:\Android',
+            'C:\ghcup',
+            'C:\selenium',
+            'C:\Miniconda',
+            'C:\ProgramData\Microsoft\AndroidNDK',
+            'C:\ProgramData\Microsoft\AndroidSDK'
+          )
+          foreach ($p in $paths) {
+            if (Test-Path $p) {
+              Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $p
+            }
+          }
+          Get-PSDrive C
+
+      - name: Prepare directories
+        run: |
+          mkdir %userprofile%\TBuild\Libraries
+          mklink /d %GITHUB_WORKSPACE%\TBuild %userprofile%\TBuild
+          echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
+          echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries\win64>>%GITHUB_ENV%
+
+      - name: Get repository name
+        shell: bash
+        run: echo "REPO_NAME=${GITHUB_REPOSITORY##*/}" >> $GITHUB_ENV
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          path: ${{ env.TBUILD }}\${{ env.REPO_NAME }}
+
+      - name: Compute dependency cache key
+        shell: bash
+        run: |
+          DOCPATH=$TBUILD/$REPO_NAME/docs/building-win.md
+          SDK="$(grep "SDK version" $DOCPATH | sed -r 's/.*\*\*(.*)\*\* SDK version.*/\1/')"
+          echo "SDK=$SDK" >> $GITHUB_ENV
+
+          sed -i '/CMAKE_${lang}_FLAGS_DEBUG_INIT/s/${_Zi}//' "$PROGRAMFILES"/CMake/share/cmake*/Modules/Platform/Windows-MSVC.cmake || true
+
+          echo "$(sha256sum $TBUILD/$REPO_NAME/$PREPARE_PATH | awk '{ print $1 }')" > CACHE_KEY.txt
+          echo "$SDK" >> CACHE_KEY.txt
+          echo "skip-debug-v1" >> CACHE_KEY.txt
+          echo "CACHE_KEY=$(sha256sum CACHE_KEY.txt | awk '{ print $1 }')" >> $GITHUB_ENV
+
+          git config --global user.email "nctg-ci@users.noreply.github.com"
+          git config --global user.name "NCTG CI"
+
+      - name: Detect Visual Studio toolset & SDK
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsPath = @(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)[0]
+          if (-not $vsPath) { throw "No Visual Studio C++ installation found." }
+          $msvcDir = Join-Path $vsPath 'VC\Tools\MSVC'
+          $toolsets = Get-ChildItem $msvcDir -Directory | Sort-Object Name -Descending
+          $chosen = $toolsets | Where-Object { $_.Name -like '14.44.*' } | Select-Object -First 1
+          if (-not $chosen) { $chosen = $toolsets | Select-Object -First 1 }
+          $verParts = $chosen.Name.Split('.')
+          $toolsetVer = "$($verParts[0]).$($verParts[1])"
+          Write-Host "Selected MSVC toolset: $($chosen.Name) ($toolsetVer) at $vsPath"
+          "MSVC_TOOLSET=$toolsetVer" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          $sdkRoot = 'C:\Program Files (x86)\Windows Kits\10\Include'
+          $sdks = Get-ChildItem $sdkRoot -Directory | Sort-Object Name -Descending
+          $chosenSdk = $sdks | Where-Object { $_.Name -eq $env:SDK } | Select-Object -First 1
+          if (-not $chosenSdk) { $chosenSdk = $sdks | Select-Object -First 1 }
+          Write-Host "Selected Windows SDK: $($chosenSdk.Name)"
+          "SDK=$($chosenSdk.Name)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Setup MSVC x64 Native Tools
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+          sdk: ${{ env.SDK }}
+          toolset: ${{ env.MSVC_TOOLSET }}
+
+      - name: Configure NuGet
+        run: |
+          nuget sources Disable -Name "Microsoft Visual Studio Offline Packages" & exit 0
+          nuget sources Add -Source https://api.nuget.org/v3/index.json & exit 0
+
+      - name: Restore ThirdParty cache
+        id: cache-third-party
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: ${{ runner.OS }}-x64-third-party-${{ env.CACHE_KEY }}
+          restore-keys: ${{ runner.OS }}-x64-third-party-
+
+      - name: Restore Libraries cache
+        id: cache-libs
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\*
+            !${{ env.LibrariesPath }}\cache_keys
+            !${{ env.LibrariesPath }}\[qQ]t[_-]*
+            ${{ env.LibrariesPath }}\cache_keys\*
+            !${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+          key: ${{ runner.OS }}-x64-libs-rel-${{ env.CACHE_KEY }}
+          restore-keys: ${{ runner.OS }}-x64-libs-rel-
+
+      - name: Build ThirdParty and non-Qt Libraries
+        if: steps.cache-libs.outputs.cache-hit != 'true' || steps.cache-third-party.outputs.cache-hit != 'true'
+        run: |
+          %TBUILD%\%REPO_NAME%\Telegram\build\prepare\win.bat silent skip-debug exclude:qt_5.15.19 exclude:breakpad
+
+      - name: Prune non-essential library intermediates
+        if: steps.cache-libs.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          find "$LibrariesPath" '(' '(' ! '(' -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' ')' -type f ')' -o -empty ')' -delete || true
+
+      - name: Save ThirdParty cache
+        if: steps.cache-third-party.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: ${{ steps.cache-third-party.outputs.cache-primary-key }}
+
+      - name: Save Libraries cache
+        if: steps.cache-libs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\*
+            !${{ env.LibrariesPath }}\cache_keys
+            !${{ env.LibrariesPath }}\[qQ]t[_-]*
+            ${{ env.LibrariesPath }}\cache_keys\*
+            !${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+          key: ${{ steps.cache-libs.outputs.cache-primary-key }}
+
+  deps-qt:
+    name: Prepare Qt 5.15 (x64 Release)
+    runs-on: windows-2025
+    needs: deps-libs
+    timeout-minutes: 330
+
+    defaults:
+      run:
+        shell: cmd
+
+    steps:
+      - name: Free disk space
+        shell: pwsh
+        run: |
+          $paths = @(
+            'C:\Android',
+            'C:\ghcup',
+            'C:\selenium',
+            'C:\Miniconda',
+            'C:\ProgramData\Microsoft\AndroidNDK',
+            'C:\ProgramData\Microsoft\AndroidSDK'
+          )
+          foreach ($p in $paths) {
+            if (Test-Path $p) {
+              Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $p
+            }
+          }
+          Get-PSDrive C
+
+      - name: Prepare directories
+        run: |
+          mkdir %userprofile%\TBuild\Libraries
+          mklink /d %GITHUB_WORKSPACE%\TBuild %userprofile%\TBuild
+          echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
+          echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries\win64>>%GITHUB_ENV%
+
+      - name: Get repository name
+        shell: bash
+        run: echo "REPO_NAME=${GITHUB_REPOSITORY##*/}" >> $GITHUB_ENV
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          path: ${{ env.TBUILD }}\${{ env.REPO_NAME }}
+
+      - name: Compute dependency cache key
+        shell: bash
+        run: |
+          DOCPATH=$TBUILD/$REPO_NAME/docs/building-win.md
+          SDK="$(grep "SDK version" $DOCPATH | sed -r 's/.*\*\*(.*)\*\* SDK version.*/\1/')"
+          echo "SDK=$SDK" >> $GITHUB_ENV
+
+          echo "$(sha256sum $TBUILD/$REPO_NAME/$PREPARE_PATH | awk '{ print $1 }')" > CACHE_KEY.txt
+          echo "$SDK" >> CACHE_KEY.txt
+          echo "skip-debug-v1" >> CACHE_KEY.txt
+          echo "CACHE_KEY=$(sha256sum CACHE_KEY.txt | awk '{ print $1 }')" >> $GITHUB_ENV
+
+          git config --global user.email "nctg-ci@users.noreply.github.com"
+          git config --global user.name "NCTG CI"
+
+      - name: Detect Visual Studio toolset & SDK
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsPath = @(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)[0]
+          if (-not $vsPath) { throw "No Visual Studio C++ installation found." }
+          $msvcDir = Join-Path $vsPath 'VC\Tools\MSVC'
+          $toolsets = Get-ChildItem $msvcDir -Directory | Sort-Object Name -Descending
+          $chosen = $toolsets | Where-Object { $_.Name -like '14.44.*' } | Select-Object -First 1
+          if (-not $chosen) { $chosen = $toolsets | Select-Object -First 1 }
+          $verParts = $chosen.Name.Split('.')
+          "MSVC_TOOLSET=$($verParts[0]).$($verParts[1])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          $sdkRoot = 'C:\Program Files (x86)\Windows Kits\10\Include'
+          $sdks = Get-ChildItem $sdkRoot -Directory | Sort-Object Name -Descending
+          $chosenSdk = $sdks | Where-Object { $_.Name -eq $env:SDK } | Select-Object -First 1
+          if (-not $chosenSdk) { $chosenSdk = $sdks | Select-Object -First 1 }
+          "SDK=$($chosenSdk.Name)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Restore Qt cache
+        id: cache-qt
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\Qt-*
+            ${{ env.LibrariesPath }}\cache_keys\qt_*
+          key: ${{ runner.OS }}-x64-qt-rel-${{ env.CACHE_KEY }}
+
+      - name: Setup MSVC x64 Native Tools
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+          sdk: ${{ env.SDK }}
+          toolset: ${{ env.MSVC_TOOLSET }}
+
+      - name: Restore ThirdParty cache
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: ${{ runner.OS }}-x64-third-party-${{ env.CACHE_KEY }}
+
+      - name: Restore Libraries cache
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\*
+            !${{ env.LibrariesPath }}\cache_keys
+            !${{ env.LibrariesPath }}\[qQ]t[_-]*
+            ${{ env.LibrariesPath }}\cache_keys\*
+            !${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+          key: ${{ runner.OS }}-x64-libs-rel-${{ env.CACHE_KEY }}
+
+      - name: Build Qt 5.15 Release-only
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        run: |
+          %TBUILD%\%REPO_NAME%\Telegram\build\prepare\win.bat silent skip-debug qt_5.15.19
+
+      - name: Remove Qt build tree (keep installed Qt-5.15.19)
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $qtSrc = Join-Path $env:LibrariesPath 'qt_5.15.19'
+          if (Test-Path $qtSrc) {
+            Remove-Item -Recurse -Force $qtSrc
+          }
+          Get-ChildItem $env:LibrariesPath -Filter 'Qt-*'
+
+      - name: Save Qt cache
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\Qt-*
+            ${{ env.LibrariesPath }}\cache_keys\qt_*
+          key: ${{ steps.cache-qt.outputs.cache-primary-key }}
+
+  build-nctg:
+    name: Build NCTG x64 & Installer
+    runs-on: windows-2025
+    needs: [deps-libs, deps-qt]
+    timeout-minutes: 240
+
+    defaults:
+      run:
+        shell: cmd
+
+    steps:
+      - name: Free disk space
+        shell: pwsh
+        run: |
+          $paths = @(
+            'C:\Android',
+            'C:\ghcup',
+            'C:\selenium',
+            'C:\Miniconda'
+          )
+          foreach ($p in $paths) {
+            if (Test-Path $p) {
+              Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $p
+            }
+          }
+          Get-PSDrive C
+
+      - name: Prepare directories
+        run: |
+          mkdir %userprofile%\TBuild\Libraries
+          mklink /d %GITHUB_WORKSPACE%\TBuild %userprofile%\TBuild
+          echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
+          echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries\win64>>%GITHUB_ENV%
+
+      - name: Get repository name
+        shell: bash
+        run: echo "REPO_NAME=${GITHUB_REPOSITORY##*/}" >> $GITHUB_ENV
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          path: ${{ env.TBUILD }}\${{ env.REPO_NAME }}
+
+      - name: Init submodules
+        shell: bash
+        run: |
+          cd "$TBUILD/$REPO_NAME"
+          git submodule update --init --depth=1
+
+      - name: Compute dependency cache key
+        shell: bash
+        run: |
+          DOCPATH=$TBUILD/$REPO_NAME/docs/building-win.md
+          SDK="$(grep "SDK version" $DOCPATH | sed -r 's/.*\*\*(.*)\*\* SDK version.*/\1/')"
+          echo "SDK=$SDK" >> $GITHUB_ENV
+
+          echo "$(sha256sum $TBUILD/$REPO_NAME/$PREPARE_PATH | awk '{ print $1 }')" > CACHE_KEY.txt
+          echo "$SDK" >> CACHE_KEY.txt
+          echo "skip-debug-v1" >> CACHE_KEY.txt
+          echo "CACHE_KEY=$(sha256sum CACHE_KEY.txt | awk '{ print $1 }')" >> $GITHUB_ENV
+
+      - name: Detect Visual Studio toolset & SDK
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsPath = @(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)[0]
+          if (-not $vsPath) { throw "No Visual Studio C++ installation found." }
+          $msvcDir = Join-Path $vsPath 'VC\Tools\MSVC'
+          $toolsets = Get-ChildItem $msvcDir -Directory | Sort-Object Name -Descending
+          $chosen = $toolsets | Where-Object { $_.Name -like '14.44.*' } | Select-Object -First 1
+          if (-not $chosen) { $chosen = $toolsets | Select-Object -First 1 }
+          $verParts = $chosen.Name.Split('.')
+          "MSVC_TOOLSET=$($verParts[0]).$($verParts[1])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          $sdkRoot = 'C:\Program Files (x86)\Windows Kits\10\Include'
+          $sdks = Get-ChildItem $sdkRoot -Directory | Sort-Object Name -Descending
+          $chosenSdk = $sdks | Where-Object { $_.Name -eq $env:SDK } | Select-Object -First 1
+          if (-not $chosenSdk) { $chosenSdk = $sdks | Select-Object -First 1 }
+          "SDK=$($chosenSdk.Name)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Setup MSVC x64 Native Tools
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+          sdk: ${{ env.SDK }}
+          toolset: ${{ env.MSVC_TOOLSET }}
+
+      - name: Restore ThirdParty cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: ${{ runner.OS }}-x64-third-party-${{ env.CACHE_KEY }}
+
+      - name: Restore Libraries cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\*
+            !${{ env.LibrariesPath }}\cache_keys
+            !${{ env.LibrariesPath }}\[qQ]t[_-]*
+            ${{ env.LibrariesPath }}\cache_keys\*
+            !${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+          key: ${{ runner.OS }}-x64-libs-rel-${{ env.CACHE_KEY }}
+
+      - name: Restore Qt cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\Qt-*
+            ${{ env.LibrariesPath }}\cache_keys\qt_*
+          key: ${{ runner.OS }}-x64-qt-rel-${{ env.CACHE_KEY }}
+
+      - name: Configure and build NCTG.exe (Release x64)
+        run: |
+          cd %TBUILD%\%REPO_NAME%\Telegram
+
+          call configure.bat ^
+            x64 ^
+            -D TDESKTOP_API_ID=2040 ^
+            -D TDESKTOP_API_HASH=b18441a1ff607e10a989891a5462e627 ^
+            -D CMAKE_CONFIGURATION_TYPES=Release ^
+            -D DESKTOP_APP_SPECIAL_TARGET=win64 ^
+            -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON ^
+            -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON
+
+          cmake --build ..\out --config Release --target Telegram --parallel
+
+      - name: Bundle d3dcompiler_47.dll & build Inno Setup installer
+        shell: pwsh
+        run: |
+          $releaseDir = Join-Path $env:TBUILD "$($env:REPO_NAME)\out\Release"
+          $exePath = Join-Path $releaseDir 'NCTG.exe'
+          if (-not (Test-Path $exePath)) {
+            Get-ChildItem $releaseDir
+            throw "Expected NCTG.exe at $exePath"
+          }
+
+          $d3dDestDir = Join-Path $releaseDir 'modules\x64\d3d'
+          New-Item -ItemType Directory -Force -Path $d3dDestDir | Out-Null
+          $d3dCandidates = @(
+            "C:\Program Files (x86)\Windows Kits\10\Redist\$($env:SDK)\D3D\x64\d3dcompiler_47.dll",
+            "C:\Program Files (x86)\Windows Kits\10\Redist\D3D\x64\d3dcompiler_47.dll",
+            "C:\Windows\System32\d3dcompiler_47.dll"
+          )
+          $d3dSrc = $d3dCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $d3dSrc) { throw "d3dcompiler_47.dll not found on runner" }
+          Copy-Item $d3dSrc (Join-Path $d3dDestDir 'd3dcompiler_47.dll') -Force
+          Write-Host "Bundled $d3dSrc"
+
+          # Create Portable ZIP
+          $portableStage = Join-Path $env:TBUILD 'portable_stage\NCTG'
+          New-Item -ItemType Directory -Force -Path "$portableStage\modules\x64\d3d" | Out-Null
+          Copy-Item $exePath "$portableStage\NCTG.exe" -Force
+          Copy-Item "$d3dDestDir\d3dcompiler_47.dll" "$portableStage\modules\x64\d3d\d3dcompiler_47.dll" -Force
+          $portableZip = Join-Path $releaseDir "NCTG-Portable-$($env:APP_VERSION)-x64.zip"
+          Compress-Archive -Path "$portableStage\*" -DestinationPath $portableZip -Force
+
+          # Fetch Simplified Chinese Inno Setup language file if available
+          $buildDir = Join-Path $env:TBUILD "$($env:REPO_NAME)\Telegram\build"
+          $cnIsl = Join-Path $buildDir 'ChineseSimplified.isl'
+          $isccArgs = @(
+            "/DMyBuildTarget=win64",
+            "/DMyAppVersion=$($env:APP_VERSION)",
+            "/DReleasePath=$releaseDir"
+          )
+          try {
+            Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/Unofficial/ChineseSimplified.isl' -OutFile $cnIsl -TimeoutSec 20
+            if ((Test-Path $cnIsl) -and ((Get-Item $cnIsl).Length -gt 1000)) {
+              $isccArgs += "/DHasChineseSimplifiedIsl=1"
+              Write-Host "Downloaded ChineseSimplified.isl"
+            }
+          } catch {
+            Write-Warning "Could not download ChineseSimplified.isl; falling back to English installer UI."
+          }
+
+          $iscc = @(
+            'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+            'C:\Program Files\Inno Setup 6\ISCC.exe'
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y
+            $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          }
+          $issFile = Join-Path $buildDir 'setup.iss'
+          & $iscc @isccArgs $issFile
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+
+          $distDir = Join-Path $env:GITHUB_WORKSPACE 'dist'
+          New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+          Copy-Item (Join-Path $releaseDir "NCTG-Setup-$($env:APP_VERSION)-x64.exe") $distDir -Force
+          Copy-Item $portableZip $distDir -Force
+          Get-ChildItem $distDir
+
+      - name: Upload NCTG Setup & Portable Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: NCTG-Windows-x64-${{ env.APP_VERSION }}
+          path: ${{ github.workspace }}\dist\*
+          retention-days: 30
