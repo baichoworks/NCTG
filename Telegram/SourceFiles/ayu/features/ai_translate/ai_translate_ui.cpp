@@ -638,8 +638,8 @@ void ShowAiSummaryBox(
 			std::vector<QString> lines;
 			const auto handleList = [&](
 					const QVector<MTPMessage> &msgs,
-					const QVector<MTPUser> &users,
-					const QVector<MTPChat> &chats) {
+					const MTPVector<MTPUser> &users,
+					const MTPVector<MTPChat> &chats) {
 				session->data().processUsers(users);
 				session->data().processChats(chats);
 				for (auto it = msgs.rbegin(); it != msgs.rend(); ++it) {
@@ -666,11 +666,11 @@ void ShowAiSummaryBox(
 				}
 			};
 			result.match([&](const MTPDmessages_messages &d) {
-				handleList(d.vmessages().v, d.vusers().v, d.vchats().v);
+				handleList(d.vmessages().v, d.vusers(), d.vchats());
 			}, [&](const MTPDmessages_messagesSlice &d) {
-				handleList(d.vmessages().v, d.vusers().v, d.vchats().v);
+				handleList(d.vmessages().v, d.vusers(), d.vchats());
 			}, [&](const MTPDmessages_channelMessages &d) {
-				handleList(d.vmessages().v, d.vusers().v, d.vchats().v);
+				handleList(d.vmessages().v, d.vusers(), d.vchats());
 			}, [](const MTPDmessages_messagesNotModified &) {});
 
 			runSummarize(std::move(lines));
@@ -944,13 +944,14 @@ namespace Settings {
 using namespace Builder;
 using namespace AyuBuilder;
 using namespace Ayu::AiTranslate;
+using AiStorage = Ayu::AiTranslate::Storage;
 
 namespace {
 
 rpl::producer<SettingsData> SettingsValue() {
 	return rpl::single(rpl::empty)
-		| rpl::then(Storage::Instance().settingsChanged())
-		| rpl::map([] { return Storage::Instance().settings(); });
+		| rpl::then(AiStorage::Instance().settingsChanged())
+		| rpl::map([] { return AiStorage::Instance().settings(); });
 }
 
 void BuildApiSection(SectionBuilder &builder) {
@@ -966,7 +967,7 @@ void BuildApiSection(SectionBuilder &builder) {
 		}),
 		.onClick = [=] {
 			if (!controller) return;
-			const auto cur = Storage::Instance().settings().baseUrl;
+			const auto cur = AiStorage::Instance().settings().baseUrl;
 			ShowTextInputBox(
 				controller,
 				u"接口地址"_q,
@@ -975,11 +976,11 @@ void BuildApiSection(SectionBuilder &builder) {
 				false,
 				u"支持 OpenAI、DeepSeek、通义千问、Kimi、智谱、各种中转站等 OpenAI 兼容接口。接口地址填到 /v1 为止，例如 https://api.deepseek.com/v1。"_q,
 				[](QString val) {
-					auto cfg = Storage::Instance().settings();
+					auto cfg = AiStorage::Instance().settings();
 					cfg.baseUrl = val.trimmed().isEmpty()
 						? u"https://api.openai.com/v1"_q
 						: val.trimmed();
-					Storage::Instance().saveSettings(cfg);
+					AiStorage::Instance().saveSettings(cfg);
 				});
 		},
 		.keywords = { u"api"_q, u"url"_q, u"openai"_q },
@@ -1069,13 +1070,13 @@ void BuildTranslationModeSection(SectionBuilder &builder) {
 				controller,
 				u"自定义要求"_q,
 				u"例如：我们是做跨境服务的，专业术语保持原样；语气友好、简洁"_q,
-				Storage::Instance().settings().customPrompt,
+				AiStorage::Instance().settings().customPrompt,
 				true,
 				QString(),
 				[](QString val) {
-					auto cfg = Storage::Instance().settings();
+					auto cfg = AiStorage::Instance().settings();
 					cfg.customPrompt = val;
-					Storage::Instance().saveSettings(cfg);
+					AiStorage::Instance().saveSettings(cfg);
 				});
 		},
 		.keywords = { u"prompt"_q },
@@ -1102,7 +1103,7 @@ void BuildTranslationModeSection(SectionBuilder &builder) {
 				u"中等（medium）"_q,
 				u"不设置（模型默认，最慢）"_q,
 			};
-			const auto cur = Storage::Instance().settings().reasoningEffort;
+			const auto cur = AiStorage::Instance().settings().reasoningEffort;
 			int idx = 3;
 			for (int i = 0; i < static_cast<int>(values.size()); ++i) {
 				if (values[i] == cur) {
@@ -1116,9 +1117,9 @@ void BuildTranslationModeSection(SectionBuilder &builder) {
 					.options = labels,
 					.initialSelection = idx,
 					.callback = [=](int chosen) {
-						auto cfg = Storage::Instance().settings();
+						auto cfg = AiStorage::Instance().settings();
 						cfg.reasoningEffort = values[chosen];
-						Storage::Instance().saveSettings(cfg);
+						AiStorage::Instance().saveSettings(cfg);
 					},
 				});
 			}));
@@ -1137,7 +1138,7 @@ void BuildTranslationModeSection(SectionBuilder &builder) {
 			const std::vector<int> counts = { 0, 4, 6, 10, 15, 20 };
 			std::vector<QString> labels;
 			int idx = 2;
-			const auto cur = Storage::Instance().settings().contextSize;
+			const auto cur = AiStorage::Instance().settings().contextSize;
 			for (int i = 0; i < static_cast<int>(counts.size()); ++i) {
 				labels.push_back(ContextSizeLabel(counts[i]));
 				if (counts[i] == cur) {
@@ -1150,9 +1151,9 @@ void BuildTranslationModeSection(SectionBuilder &builder) {
 					.options = labels,
 					.initialSelection = idx,
 					.callback = [=](int chosen) {
-						auto cfg = Storage::Instance().settings();
+						auto cfg = AiStorage::Instance().settings();
 						cfg.contextSize = counts[chosen];
-						Storage::Instance().saveSettings(cfg);
+						AiStorage::Instance().saveSettings(cfg);
 					},
 				});
 			}));
@@ -1172,11 +1173,11 @@ void BuildSalesSection(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 	ayu.addToggle({
 		.id = u"ayu/aiTranslate/autoPrivate"_q,
 		.title = rpl::single(u"外语私聊自动翻译"_q),
-		.getter = [] { return Storage::Instance().settings().autoPrivate; },
+		.getter = [] { return AiStorage::Instance().settings().autoPrivate; },
 		.setter = [](bool enabled) {
-			auto cfg = Storage::Instance().settings();
+			auto cfg = AiStorage::Instance().settings();
 			cfg.autoPrivate = enabled;
-			Storage::Instance().saveSettings(cfg);
+			AiStorage::Instance().saveSettings(cfg);
 		},
 	});
 
@@ -1193,13 +1194,13 @@ void BuildSalesSection(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 				controller,
 				u"业务资料"_q,
 				u"写清楚你卖什么、价格、付款方式、售后规则…"_q,
-				Storage::Instance().settings().businessProfile,
+				AiStorage::Instance().settings().businessProfile,
 				true,
 				QString(),
 				[](QString val) {
-					auto cfg = Storage::Instance().settings();
+					auto cfg = AiStorage::Instance().settings();
 					cfg.businessProfile = val;
-					Storage::Instance().saveSettings(cfg);
+					AiStorage::Instance().saveSettings(cfg);
 				});
 		},
 		.keywords = { u"business"_q, u"profile"_q },
@@ -1219,13 +1220,13 @@ void BuildSalesSection(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 				controller,
 				u"常用话术"_q,
 				u"每条话术之间空一行…"_q,
-				Storage::Instance().settings().quickReplies,
+				AiStorage::Instance().settings().quickReplies,
 				true,
 				u"每条话术之间空一行。在聊天右上角菜单或聊天列表右键菜单里点「常用话术」，会自动翻译成对方的语言并填进输入框。"_q,
 				[](QString val) {
-					auto cfg = Storage::Instance().settings();
+					auto cfg = AiStorage::Instance().settings();
 					cfg.quickReplies = val;
-					Storage::Instance().saveSettings(cfg);
+					AiStorage::Instance().saveSettings(cfg);
 				});
 		},
 		.keywords = { u"quick"_q, u"reply"_q },
@@ -1255,13 +1256,13 @@ void BuildLeadsSection(SectionBuilder &builder) {
 				controller,
 				u"客户关键词"_q,
 				u"用逗号或换行分隔，例如：claude, bedrock, api key, 求购, price, 额度"_q,
-				Storage::Instance().settings().leadKeywords,
+				AiStorage::Instance().settings().leadKeywords,
 				true,
 				QString(),
 				[](QString val) {
-					auto cfg = Storage::Instance().settings();
+					auto cfg = AiStorage::Instance().settings();
 					cfg.leadKeywords = val;
-					Storage::Instance().saveSettings(cfg);
+					AiStorage::Instance().saveSettings(cfg);
 				});
 		},
 		.keywords = { u"lead"_q, u"keyword"_q },

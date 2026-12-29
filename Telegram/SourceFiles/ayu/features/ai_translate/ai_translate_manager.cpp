@@ -140,7 +140,7 @@ QString SenderDisplayName(not_null<const HistoryItem*> item) {
 	}
 	const auto from = item->from();
 	const auto name = from ? from->name() : item->history()->peer->name();
-	return u"[" + name + u"] "_q;
+	return u"["_q + name + u"] "_q;
 }
 
 } // namespace

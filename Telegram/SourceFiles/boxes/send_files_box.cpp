@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/send_files_box.h"
 
 #include "ayu/features/ai_translate/ai_translate_manager.h"
+#include "data/data_session.h"
 #include "history/history.h"
 #include "ui/boxes/confirm_box.h"
 #include "lang/lang_keys.h"

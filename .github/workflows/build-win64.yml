@@ -319,16 +319,32 @@ jobs:
         run: |
           $paths = @(
             'C:\Android',
+            'C:\Program Files (x86)\Android',
+            'C:\ProgramData\Microsoft\AndroidNDK',
+            'C:\ProgramData\Microsoft\AndroidSDK',
             'C:\ghcup',
             'C:\selenium',
-            'C:\Miniconda'
+            'C:\Miniconda',
+            'C:\vcpkg',
+            'C:\msys64',
+            'C:\Strawberry',
+            'C:\Program Files\dotnet',
+            'C:\Program Files\LLVM',
+            'C:\Program Files\PostgreSQL',
+            'C:\Program Files\MySQL',
+            'C:\Program Files\MongoDB',
+            'C:\hostedtoolcache\windows\CodeQL',
+            'C:\hostedtoolcache\windows\Go',
+            'C:\hostedtoolcache\windows\Java_Temurin-Hotspot_jdk',
+            'C:\hostedtoolcache\windows\PyPy',
+            'C:\hostedtoolcache\windows\Ruby'
           )
           foreach ($p in $paths) {
             if (Test-Path $p) {
               Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $p
             }
           }
-          Get-PSDrive C
+          Get-PSDrive C, D
 
       - name: Prepare directories
         run: |
@@ -424,6 +440,7 @@ jobs:
             -D TDESKTOP_API_ID=2040 ^
             -D TDESKTOP_API_HASH=b18441a1ff607e10a989891a5462e627 ^
             -D CMAKE_CONFIGURATION_TYPES=Release ^
+            -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT="" ^
             -D DESKTOP_APP_SPECIAL_TARGET=win64 ^
             -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON ^
             -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON

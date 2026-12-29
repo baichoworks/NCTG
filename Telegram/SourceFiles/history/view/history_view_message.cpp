@@ -6244,8 +6244,8 @@ void Message::drawRightAction(
 		p.setFont(st::semiboldFont);
 		p.drawText(
 			style::rtlrect(left, top, size->width(), size->height(), outerWidth),
-			u"译"_q,
-			style::al_center);
+			Qt::AlignCenter,
+			u"译"_q);
 	} else {
 		const auto &icon = data()->isSponsored()
 			? st->historyFastCloseIcon()

@@ -6056,7 +6056,9 @@ void HistoryWidget::sendTextWithTags(
 						return;
 					}
 				}
-				auto msg = Api::MessageToSend(Api::SendAction(hist, options));
+				auto action = Api::SendAction(hist);
+				action.options = options;
+				auto msg = Api::MessageToSend(action);
 				msg.textWithTags = std::move(translated);
 				msg.action.replyTo = savedReply;
 				msg.webPage = savedWebPage;
