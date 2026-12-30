@@ -1,4 +1,4 @@
-#define MyAppShortName "NCTG"
+﻿#define MyAppShortName "NCTG"
 #define MyAppName "NCTG"
 #define MyAppPublisher "NCTG"
 #define MyAppURL "https://github.com/baichoworks/NCTG"

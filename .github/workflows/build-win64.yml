@@ -420,6 +420,18 @@ jobs:
         shell: pwsh
         run: |
           $repoDir = Join-Path $env:TBUILD $env:REPO_NAME
+          # Place build output and compiler temp files on D: (220 GB free) so C: never fills up
+          $outReal = 'D:\NCTG_out'
+          $tmpReal = 'D:\NCTG_tmp'
+          New-Item -ItemType Directory -Force -Path $outReal, $tmpReal | Out-Null
+          $outLink = Join-Path $repoDir 'out'
+          if (-not (Test-Path $outLink)) {
+            & cmd /c "mklink /j `"$outLink`" `"$outReal`""
+            if ($LASTEXITCODE -ne 0) { throw "Failed to create junction $outLink -> $outReal" }
+          }
+          $env:TEMP = $tmpReal
+          $env:TMP = $tmpReal
+
           # Remove hardcoded /MP so we can control parallelism cleanly via _CL_ without invalidating MSBuild .tlog on retry
           $optWin = Join-Path $repoDir 'cmake\options_win.cmake'
           (Get-Content $optWin -Raw) -replace '(?m)^\s*/MP\b.*$', '' | Set-Content $optWin -NoNewline
@@ -429,7 +441,7 @@ jobs:
           & cmd /c "call configure.bat x64 -D TDESKTOP_API_ID=2040 -D TDESKTOP_API_HASH=b18441a1ff607e10a989891a5462e627 -D CMAKE_CONFIGURATION_TYPES=Release -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT= -D DESKTOP_APP_ENABLE_LTO=OFF -D DESKTOP_APP_SPECIAL_TARGET=win64 -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON"
           if ($LASTEXITCODE -ne 0) { throw "configure.bat failed with exit code $LASTEXITCODE" }
 
-          # Pass 1: 3 parallel cl.exe workers (~90 min, lower peak RAM than 4)
+          # Pass 1: 3 parallel cl.exe workers (~60-80 min, lower peak RAM than 4)
           $env:_CL_ = '/MP3'
           & cmake --build ..\out --config Release --target Telegram -- /m:1 /p:PreferredToolArchitecture=x64
           if ($LASTEXITCODE -ne 0) {
@@ -441,6 +453,7 @@ jobs:
           }
           Remove-Item Env:_CL_ -ErrorAction SilentlyContinue
           Pop-Location
+          Get-PSDrive C, D
 
       - name: Bundle d3dcompiler_47.dll & build Inno Setup installer
         shell: pwsh
@@ -464,15 +477,15 @@ jobs:
           Copy-Item $d3dSrc (Join-Path $d3dDestDir 'd3dcompiler_47.dll') -Force
           Write-Host "Bundled $d3dSrc"
 
-          # Create Portable ZIP
-          $portableStage = Join-Path $env:TBUILD 'portable_stage\NCTG'
+          # Create Portable ZIP on D:
+          $portableStage = 'D:\NCTG_portable\NCTG'
           New-Item -ItemType Directory -Force -Path "$portableStage\modules\x64\d3d" | Out-Null
           Copy-Item $exePath "$portableStage\NCTG.exe" -Force
           Copy-Item "$d3dDestDir\d3dcompiler_47.dll" "$portableStage\modules\x64\d3d\d3dcompiler_47.dll" -Force
           $portableZip = Join-Path $releaseDir "NCTG-Portable-$($env:APP_VERSION)-x64.zip"
           Compress-Archive -Path "$portableStage\*" -DestinationPath $portableZip -Force
 
-          # Fetch Simplified Chinese Inno Setup language file if available
+          # Fetch Simplified Chinese Inno Setup language file
           $buildDir = Join-Path $env:TBUILD "$($env:REPO_NAME)\Telegram\build"
           $cnIsl = Join-Path $buildDir 'ChineseSimplified.isl'
           $isccArgs = @(
@@ -480,16 +493,6 @@ jobs:
             "/DMyAppVersion=$($env:APP_VERSION)",
             "/DReleasePath=$releaseDir"
           )
-          try {
-            Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/Unofficial/ChineseSimplified.isl' -OutFile $cnIsl -TimeoutSec 20
-            if ((Test-Path $cnIsl) -and ((Get-Item $cnIsl).Length -gt 1000)) {
-              $isccArgs += "/DHasChineseSimplifiedIsl=1"
-              Write-Host "Downloaded ChineseSimplified.isl"
-            }
-          } catch {
-            Write-Warning "Could not download ChineseSimplified.isl; falling back to English installer UI."
-          }
-
           $iscc = @(
             'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
             'C:\Program Files\Inno Setup 6\ISCC.exe'
@@ -498,6 +501,23 @@ jobs:
             choco install innosetup -y
             $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
           }
+          $bundledIsl = Join-Path (Split-Path $iscc) 'Languages\ChineseSimplified.isl'
+          if (Test-Path $bundledIsl) {
+            Copy-Item $bundledIsl $cnIsl -Force
+            $isccArgs += "/DHasChineseSimplifiedIsl=1"
+            Write-Host "Using bundled $bundledIsl"
+          } else {
+            try {
+              Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/ChineseSimplified.isl' -OutFile $cnIsl -TimeoutSec 20
+              if ((Test-Path $cnIsl) -and ((Get-Item $cnIsl).Length -gt 1000)) {
+                $isccArgs += "/DHasChineseSimplifiedIsl=1"
+                Write-Host "Downloaded ChineseSimplified.isl"
+              }
+            } catch {
+              Write-Warning "Could not download ChineseSimplified.isl; falling back to English installer UI."
+            }
+          }
+
           $issFile = Join-Path $buildDir 'setup.iss'
           & $iscc @isccArgs $issFile
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
