@@ -15,6 +15,8 @@ class Tray final {
 public:
 	Tray();
 
+	[[nodiscard]] static QString QuitText();
+
 	void create();
 	void updateMenuText();
 	void updateIconCounters();

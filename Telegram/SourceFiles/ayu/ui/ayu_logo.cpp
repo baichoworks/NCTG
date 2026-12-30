@@ -44,11 +44,15 @@ QImage CreateImage(const QString &name, const QSize resultImageSize, const int p
 
 	const auto pngPath = qsl(":/gui/art/ayu/%1/app.png").arg(name);
 	if (QFile::exists(pngPath)) {
-		const auto loaded = QImage(pngPath).scaled(iconSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+		const auto ratio = style::DevicePixelRatio();
+		const auto loaded = QImage(pngPath).scaled(
+			iconSize * ratio,
+			Qt::KeepAspectRatio,
+			Qt::SmoothTransformation);
 		auto res = QImage(
-			resultImageSize * style::DevicePixelRatio(),
+			resultImageSize * ratio,
 			QImage::Format_ARGB32_Premultiplied);
-		res.setDevicePixelRatio(style::DevicePixelRatio());
+		res.setDevicePixelRatio(ratio);
 		res.fill(Qt::transparent);
 		{
 			auto p = QPainter(&res);

@@ -651,36 +651,21 @@ void MainWindow::updateTaskbarAndIconCounters() {
 	const auto supportMode = session && session->supportMode();
 	UpdateTaskbarRelaunchIcon(_hWnd);
 
-	auto iconSmallPixmap16 = Tray::IconWithCounter(
-		Tray::CounterLayerArgs(16, counter, muted),
-		true,
-		false,
-		supportMode);
-	auto iconSmallPixmap32 = Tray::IconWithCounter(
-		Tray::CounterLayerArgs(32, counter, muted),
-		true,
-		false,
-		supportMode);
-	QIcon iconSmall, iconBig;
-	iconSmall.addPixmap(iconSmallPixmap16);
-	iconSmall.addPixmap(iconSmallPixmap32);
+	const auto makeIcon = [&](QSize size, int unread, bool small) {
+		const auto pixmap = Tray::IconWithCounter(
+			Tray::CounterLayerArgs(size.width(), unread, muted),
+			small,
+			false,
+			supportMode);
+		return NativeIcon(QIcon(pixmap), size);
+	};
 	const auto integration = &Platform::WindowsIntegration::Instance();
 	const auto taskbarList = integration->taskbarList();
 	const auto bigCounter = taskbarList ? 0 : counter;
-	iconBig.addPixmap(Tray::IconWithCounter(
-		Tray::CounterLayerArgs(32, bigCounter, muted),
-		false,
-		false,
-		supportMode));
-	iconBig.addPixmap(Tray::IconWithCounter(
-		Tray::CounterLayerArgs(64, bigCounter, muted),
-		false,
-		false,
-		supportMode));
 
 	destroyCachedIcons();
-	_iconSmall = NativeIcon(iconSmall, iconSizeSmall);
-	_iconBig = NativeIcon(iconBig, iconSizeBig);
+	_iconSmall = makeIcon(iconSizeSmall, counter, true);
+	_iconBig = makeIcon(iconSizeBig, bigCounter, false);
 	SendMessage(_hWnd, WM_SETICON, ICON_SMALL, (LPARAM)_iconSmall);
 	SendMessage(_hWnd, WM_SETICON, ICON_BIG, (LPARAM)(_iconBig ? _iconBig : _iconSmall));
 	if (taskbarList) {

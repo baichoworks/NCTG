@@ -133,7 +133,11 @@ void WindowsIntegration::refreshCustomJumpList() {
 	AddJumpListItem(collection.get(), tr::ayu_GhostModeShortcut(tr::now), "-ghost", Tray::GhostJumpListIconPath());
 
 	// add "Quit" item
-	AddJumpListItem(collection.get(), tr::lng_quit_from_tray(tr::now), "-quit", Tray::QuitJumpListIconPath());
+	AddJumpListItem(
+		collection.get(),
+		Core::Tray::QuitText(),
+		"-quit",
+		Tray::QuitJumpListIconPath());
 
 	_jumpList->AddUserTasks(collection.get());
 	added = true;

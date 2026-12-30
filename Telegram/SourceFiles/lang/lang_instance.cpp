@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/lang_instance.h"
 
 #include "core/application.h"
+#include "core/version.h"
 #include "storage/serialize_common.h"
 #include "storage/localstorage.h"
 #include "ui/boxes/confirm_box.h"
@@ -17,6 +18,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/qthelp_regex.h"
 
 #include "lang_auto_counts.h" // kKeysCount, kTagsCount.
+
+#include <QRegularExpression>
 
 namespace Lang {
 namespace {
@@ -197,6 +200,29 @@ QString PluralCodeForCustom(
 	return DefaultLanguageId();
 }
 
+[[nodiscard]] QString BrandedText(const QByteArray &key, QString text) {
+	if (key.startsWith("lng_")
+		&& text.contains(u"telegram"_q, Qt::CaseInsensitive)) {
+		const auto index = GetKeyIndex(QLatin1String(key));
+		// Only client labels use our name; Telegram service names stay intact.
+		if (index != kKeysCount
+			&& GetOriginalValue(index).contains(AppName.utf16())) {
+			static const auto client = QRegularExpression(
+				u"(?<![\\w@/=.#{])Telegram(?: Desktop)?(?![\\w/]|\\.\\w)"_q,
+				QRegularExpression::CaseInsensitiveOption);
+			text.replace(client, AppName.utf16());
+		}
+	}
+	if (text.contains(u"ayu"_q, Qt::CaseInsensitive)) {
+		static const auto legacy = QRegularExpression(
+			u"(?<![\\w@/=.#{])Ayu(?:[ -]?Gram(?:[ -]?(?:for )?Desktop)?"
+			u"|Tyan|Chan)?(?![\\w/]|\\.\\w)"_q,
+			QRegularExpression::CaseInsensitiveOption);
+		text.replace(legacy, AppName.utf16());
+	}
+	return text;
+}
+
 template <typename Save>
 void ParseKeyValue(
 		const QByteArray &key,
@@ -206,7 +232,7 @@ void ParseKeyValue(
 	if (index != kKeysCount) {
 		ValueParser parser(key, index, value);
 		if (parser.parse()) {
-			save(index, parser.takeResult());
+			save(index, BrandedText(key, parser.takeResult()));
 		}
 	} else if (!key.startsWith("cloud_")) {
 		DEBUG_LOG(("Lang Warning: Unknown key '%1'"
@@ -722,7 +748,7 @@ std::map<ushort, QString> Instance::ParseStrings(
 QString Instance::getNonDefaultValue(const QByteArray &key) const {
 	const auto i = _nonDefaultValues.find(key);
 	return (i != end(_nonDefaultValues))
-		? QString::fromUtf8(i->second)
+		? BrandedText(key, QString::fromUtf8(i->second))
 		: _base
 		? _base->getNonDefaultValue(key)
 		: QString();

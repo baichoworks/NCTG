@@ -14,7 +14,6 @@
 
 #include <QDir>
 #include <QFile>
-#include <QRegularExpression>
 
 // hard-coded languages
 std::map<QString, QString> langMapping = {
@@ -178,13 +177,10 @@ void AyuLanguage::fetchError(QNetworkReply::NetworkError e) {
 }
 
 void AyuLanguage::applyLanguageJson(QJsonDocument doc) {
-	static const QRegularExpression brandRx(
-		u"(?<![@/\\w])AyuGram(?: Desktop)?(?![\\w.])"_q);
 	const auto json = doc.object();
 	for (const QString &brokenKey : json.keys()) {
 		auto key = qsl("ayu_") + brokenKey;
 		auto val = json.value(brokenKey).toString().replace(qsl("&amp;"), qsl("&"));
-		val.replace(brandRx, u"NCTG"_q);
 
 		if (key.endsWith("_Android")) {
 			continue;

@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "core/application.h"
 #include "core/core_settings.h"
+#include "core/version.h"
 #include "platform/platform_notifications_manager.h"
 #include "platform/platform_specific.h"
 #include "lang/lang_keys.h"
@@ -75,6 +76,17 @@ void Tray::create() {
 	}, _tray.lifetime());
 }
 
+QString Tray::QuitText() {
+	const auto id = Lang::Id();
+	const auto text = tr::lng_quit_from_tray(tr::now);
+	return (id.startsWith(u"zh-hans"_q)
+		|| id == u"zh-cn"_q
+		|| id == u"classic-zh-cn"_q
+		|| text.startsWith(u"退出"_q))
+		? u"退出 "_q + AppName.utf16()
+		: text;
+}
+
 void Tray::rebuildMenu() {
 	_tray.destroyMenu();
 	_tray.createMenu();
@@ -85,7 +97,7 @@ void Tray::rebuildMenu() {
 			_activeForTrayIconAction = Core::App().isActiveForTrayMenu();
 			return _activeForTrayIconAction
 				? tr::lng_minimize_to_tray(tr::now)
-				: tr::lng_open_from_tray(tr::now).replace("Telegram", "AyuGram");
+				: tr::lng_open_from_tray(tr::now);
 		});
 
 		_tray.addAction(
@@ -151,9 +163,8 @@ void Tray::rebuildMenu() {
 	}
 
 	auto quitText = _textUpdates.events(
-	) | rpl::map([=]
-	{
-		return tr::lng_quit_from_tray(tr::now).replace("Telegram", "AyuGram");
+	) | rpl::map([] {
+		return QuitText();
 	});
 	_tray.addAction(std::move(quitText), [] { Core::Quit(); });
 

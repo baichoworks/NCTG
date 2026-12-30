@@ -207,38 +207,48 @@ QString systemShortcutPath() {
 	return QString();
 }
 
-void CleanupShortcut() {
+[[nodiscard]] static bool IsOwnShortcut(const QString &path) {
 	const auto myid = MyExecutablePathId();
 	if (!myid) {
-		return;
+		return false;
 	}
 
-	QString path = systemShortcutPath() + u"AyuGram.lnk"_q;
-	std::wstring p = QDir::toNativeSeparators(path).toStdWString();
+	const auto p = QDir::toNativeSeparators(path).toStdWString();
 
-	DWORD attributes = GetFileAttributes(p.c_str());
-	if (attributes >= 0xFFFFFFF) return; // file does not exist
+	if (GetFileAttributes(p.c_str()) == INVALID_FILE_ATTRIBUTES) {
+		return false; // file does not exist
+	}
 
 	auto shellLink = base::WinRT::TryCreateInstance<IShellLink>(
 		CLSID_ShellLink);
 	if (!shellLink) {
-		return;
+		return false;
 	}
 
 	auto persistFile = shellLink.try_as<IPersistFile>();
 	if (!persistFile) {
-		return;
+		return false;
 	}
 
-	auto hr = persistFile->Load(p.c_str(), STGM_READWRITE);
-	if (!SUCCEEDED(hr)) return;
+	if (FAILED(persistFile->Load(p.c_str(), STGM_READ))) {
+		return false;
+	}
 
-	WCHAR szGotPath[MAX_PATH];
-	hr = shellLink->GetPath(szGotPath, MAX_PATH, nullptr, 0);
-	if (!SUCCEEDED(hr)) return;
+	WCHAR target[kMaxFileLen] = {};
+	const auto hr = shellLink->GetPath(target, kMaxFileLen, nullptr, 0);
+	return (hr == S_OK) && (GetUniqueFileId(target) == myid);
+}
 
-	if (GetUniqueFileId(szGotPath) == myid) {
-		QFile().remove(path);
+void CleanupShortcut() {
+	const auto folder = systemShortcutPath();
+	if (folder.isEmpty()) {
+		return;
+	}
+	for (const auto &name : { u"NCTG.lnk"_q, u"AyuGram.lnk"_q }) {
+		const auto path = folder + name;
+		if (IsOwnShortcut(path)) {
+			QFile::remove(path);
+		}
 	}
 }
 
@@ -345,32 +355,27 @@ bool checkInstalled(QString path = {}) {
 		}
 	}
 
-	const auto installed = u"AyuGram Desktop/AyuGram.lnk"_q;
-	const auto old = u"AyuGram for Windows/AyuGram.lnk"_q;
-	return validateShortcutAt(path + installed)
-		|| validateShortcutAt(path + old);
+	return validateShortcutAt(path + u"NCTG/NCTG.lnk"_q)
+		|| validateShortcutAt(path + u"AyuGram Desktop/AyuGram.lnk"_q)
+		|| validateShortcutAt(path + u"AyuGram for Windows/AyuGram.lnk"_q);
 }
 
 bool ValidateShortcut() {
-	QString path = systemShortcutPath();
-	if (path.isEmpty() || cExeName().isEmpty()) {
+	const auto folder = systemShortcutPath();
+	if (folder.isEmpty() || cExeName().isEmpty()) {
 		return false;
 	}
 
-	if (cAlphaVersion()) {
-		path += u"AyuGramAlpha.lnk"_q;
-		if (validateShortcutAt(path)) {
-			return true;
-		}
-	} else {
-		if (checkInstalled(path)) {
-			return true;
-		}
-
-		path += u"AyuGram.lnk"_q;
-		if (validateShortcutAt(path)) {
-			return true;
-		}
+	const auto alpha = cAlphaVersion();
+	const auto path = folder + (alpha ? u"NCTGAlpha.lnk"_q : u"NCTG.lnk"_q);
+	const auto legacy = folder + (alpha
+		? u"AyuGramAlpha.lnk"_q
+		: u"AyuGram.lnk"_q);
+	if (!QFile::exists(path) && IsOwnShortcut(legacy)) {
+		QFile::rename(legacy, path);
+	}
+	if ((!alpha && checkInstalled(folder)) || validateShortcutAt(path)) {
+		return true;
 	}
 
 	auto shellLink = base::WinRT::TryCreateInstance<IShellLink>(
